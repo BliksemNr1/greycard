@@ -1003,10 +1003,19 @@ pub fn with_xmp(picture: Vec<u8>, provenance: &Provenance<'_>) -> Vec<u8> {
 }
 
 /// [`with_xmp`] of the packet `packet` makes, which is handed the most
-/// the container holds (a JPEG's segment) or none.
+/// the container holds (a JPEG's segment) or none. A packet past what
+/// the segment holds is left out, and the log says so: its length would
+/// wrap round in the segment's sixteen bits and damage the file.
 pub fn with_packet(picture: Vec<u8>, packet: impl FnOnce(Option<usize>) -> String) -> Vec<u8> {
     if picture.starts_with(&[0xFF, 0xD8]) {
         let packet = packet(Some(JPEG_PACKET_LIMIT));
+        if packet.len() > JPEG_PACKET_LIMIT {
+            log::warn!(
+                "an XMP packet of {} bytes is left out: a JPEG holds {JPEG_PACKET_LIMIT}",
+                packet.len()
+            );
+            return picture;
+        }
         // Past the SOI, over every APPn segment.
         let mut at = 2;
         while at + 4 <= picture.len()
@@ -2344,6 +2353,28 @@ mod tests {
         assert!(!short.contains("<greycard:Edit>") && short.contains("<greycard:Note>"));
         assert!(short.len() <= 800, "{}", short.len());
         assert!(xmp(&provenance(&m, Some(&long)), Some(4000)).contains("<greycard:Edit>"));
+    }
+
+    /// A packet as long as a JPEG's segment holds is written, the
+    /// segment's length at its largest; one a byte longer is left out,
+    /// and the picture comes back as it went in.
+    #[test]
+    fn a_packet_too_long_for_a_jpeg_is_left_out() {
+        use image::codecs::jpeg::JpegEncoder;
+        use image::{ExtendedColorType, ImageEncoder};
+        let mut jpeg = Vec::new();
+        JpegEncoder::new(&mut jpeg)
+            .write_image(&[128; 4 * 3 * 3], 4, 3, ExtendedColorType::Rgb8)
+            .unwrap();
+        let full = with_packet(jpeg.clone(), |_| "x".repeat(JPEG_PACKET_LIMIT));
+        assert_eq!(full.len(), jpeg.len() + 2 + 65_535);
+        let header = full
+            .windows(XMP_HEADER.len())
+            .position(|w| w == XMP_HEADER)
+            .expect("the packet is in");
+        assert_eq!(full[header - 4..header], [0xFF, 0xE1, 0xFF, 0xFF]);
+        let over = with_packet(jpeg.clone(), |_| "x".repeat(JPEG_PACKET_LIMIT + 1));
+        assert!(over == jpeg, "{} bytes, not {}", over.len(), jpeg.len());
     }
 
     /// The packet goes into a JPEG and a PNG the image crate wrote, and
