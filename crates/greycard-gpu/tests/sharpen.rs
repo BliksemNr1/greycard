@@ -1728,7 +1728,7 @@ fn the_viewports_sharpen_gives_way_when_asked() {
 /// fits: batches of a tile and submissions of an iteration, many more
 /// of them, its whole-picture passes in bands of rows, and the picture,
 /// the delta, and the stats of the default's to the bit;
-/// and what it measured never paces a run under the default.
+/// and what it measured never slows a run under the default.
 #[test]
 fn a_short_budget_splits_the_batches_and_not_the_picture() {
     let Some(ctx) = context() else {
@@ -1767,10 +1767,14 @@ fn a_short_budget_splits_the_batches_and_not_the_picture() {
     let pace = ctx.sharpen_pace();
     assert!(pace.0.is_some(), "a rate measured");
     let (short_stats, short_rows, short_submits) = run(std::time::Duration::from_nanos(1));
-    // The next run under the default is paced as if the short one never
-    // ran: its batches are the atlas's and its first submission sized
-    // from the default's last.
-    assert_eq!(ctx.sharpen_pace(), pace, "the background's pace not kept");
+    // The short run never slows the next one under the default: its
+    // batches are the atlas's and its first submission sized from the
+    // default's last. The rate may only be mended, where the short run
+    // was quicker than it said.
+    let kept = ctx.sharpen_pace();
+    assert_eq!(kept.1, pace.1, "the default's last submission not kept");
+    let (rate, known) = (kept.0.expect("a rate kept"), pace.0.expect("a rate"));
+    assert!(rate <= known, "slowed from {known} to {rate}");
     assert_eq!(short_stats, stats);
     assert!(short_rows == rows, "the picture is the default's");
     let tile = greycard_core::develop::sharpen::tile_for(h);
